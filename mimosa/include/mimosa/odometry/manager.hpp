@@ -22,6 +22,11 @@ struct ManagerConfig
   float d_opt_thresh = 1;
   float sigma_rot_deg = 1.0;
   float sigma_trans_m = 0.5;
+  // Use the twist covariance of the message for the factor noise (instead of the fixed sigmas above)
+  bool use_msg_covariance = false;
+  float cov_inflation = 1.0;       // scale k on the std dev (covariance is scaled by k^2)
+  float sigma_rot_min_deg = 0.01;  // floors, so a very confident filter cannot lock the graph
+  float sigma_trans_min_m = 0.0001;
 };
 
 void declare_config(ManagerConfig & config);
@@ -31,6 +36,7 @@ class Manager : public SensorManagerBase<ManagerConfig, nav_msgs::Odometry>
 private:
   gtsam::Key prev_key_;
   gtsam::Pose3 T_Ow_Skm1_;
+  double ts_Skm1_ = 0.0;  // corrected timestamp of the previous accepted message
 
 public:
   Manager(

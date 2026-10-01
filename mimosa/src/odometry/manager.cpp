@@ -45,11 +45,34 @@ void Manager::callback(const nav_msgs::Odometry::ConstPtr & msg)
   if (initialized_) {
     gtsam::Pose3 T_Bkm1_Bk =
       config_.base.T_B_S * T_Ow_Skm1_.inverse() * T_Ow_Sk * config_.base.T_B_S.inverse();
-    gtsam::noiseModel::Diagonal::shared_ptr noise_model = gtsam::noiseModel::Diagonal::Sigmas(
-      (gtsam::Vector(6) << deg2rad(config_.sigma_rot_deg), deg2rad(config_.sigma_rot_deg),
-       deg2rad(config_.sigma_rot_deg), config_.sigma_trans_m, config_.sigma_trans_m,
-       config_.sigma_trans_m)
-        .finished());
+    gtsam::SharedNoiseModel noise_model;
+    if (config_.use_msg_covariance) {
+      // Relative-motion noise from the twist covariance: Sigma_rel ~ Sigma_twist * dt^2 * k^2
+      const double dt = corrected_ts_ - ts_Skm1_;
+      MXD twist_cov;
+      convert(msg->twist.covariance, twist_cov);  // [linear(3), angular(3)] in the child frame
+      // Reorder to GTSAM's tangent order [rotation(3), translation(3)]
+      Eigen::Matrix<double, 6, 6> cov_S;
+      cov_S << twist_cov.block<3, 3>(3, 3), twist_cov.block<3, 3>(3, 0),
+        twist_cov.block<3, 3>(0, 3), twist_cov.block<3, 3>(0, 0);
+      cov_S *= dt * dt * config_.cov_inflation * config_.cov_inflation;
+      // Express in the body frame (conjugation by T_B_S), symmetrize, add the floors
+      const Eigen::Matrix<double, 6, 6> Ad = config_.base.T_B_S.AdjointMap();
+      Eigen::Matrix<double, 6, 6> cov_B = Ad * cov_S * Ad.transpose();
+      cov_B = 0.5 * (cov_B + cov_B.transpose());
+      const double rot_floor = deg2rad(config_.sigma_rot_min_deg);
+      for (int i = 0; i < 3; ++i) {
+        cov_B(i, i) += rot_floor * rot_floor;
+        cov_B(i + 3, i + 3) += config_.sigma_trans_min_m * config_.sigma_trans_min_m;
+      }
+      noise_model = gtsam::noiseModel::Gaussian::Covariance(cov_B);
+    } else {
+      noise_model = gtsam::noiseModel::Diagonal::Sigmas(
+        (gtsam::Vector(6) << deg2rad(config_.sigma_rot_deg), deg2rad(config_.sigma_rot_deg),
+         deg2rad(config_.sigma_rot_deg), config_.sigma_trans_m, config_.sigma_trans_m,
+         config_.sigma_trans_m)
+          .finished());
+    }
     // The 0 key is a special key that gets mapped to the value of new_key_ in graph_manager_->declare()
     new_factors.add(gtsam::BetweenFactor<gtsam::Pose3>(X(prev_key_), X(0), T_Bkm1_Bk, noise_model));
   }
@@ -62,6 +85,7 @@ void Manager::callback(const nav_msgs::Odometry::ConstPtr & msg)
   }
 
   T_Ow_Skm1_ = T_Ow_Sk;
+  ts_Skm1_ = corrected_ts_;
   prev_key_ = new_key_;
   initialized_ = true;
 }
@@ -82,6 +106,10 @@ void declare_config(ManagerConfig & config)
       field(config.d_opt_thresh, "d_opt_thresh", "D-optimality threshold");
       field(config.sigma_rot_deg, "sigma_rot_deg", "deg");
       field(config.sigma_trans_m, "sigma_trans_m", "m");
+      field(config.use_msg_covariance, "use_msg_covariance", "");
+      field(config.cov_inflation, "cov_inflation", "");
+      field(config.sigma_rot_min_deg, "sigma_rot_min_deg", "deg");
+      field(config.sigma_trans_min_m, "sigma_trans_min_m", "m");
     }
   }
 }
