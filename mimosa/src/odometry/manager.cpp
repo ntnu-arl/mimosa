@@ -84,6 +84,15 @@ void Manager::callback(const nav_msgs::Odometry::ConstPtr & msg)
     return;
   }
 
+  // A message less than ~2 IMU samples after the previous one is merged into the previous state (same key). Its factor then
+  // links that state to itself and carries no information. Keep the reference at the message that created the state:
+  // moving it to the merged message would make the next factor span (merged msg -> next) while the states span
+  // (state -> next), dropping the motion in between (~1 % of all rotation with ReAqROVIO at 40 Hz, 2026-11-24).
+  if (initialized_ && dr == graph::Manager::DeclarationResult::SUCCESS_SAME_KEY && new_key_ == prev_key_) {
+    logger_->debug("Merged into the previous state (key {}); keeping the odometry reference", gdkf(new_key_));
+    return;
+  }
+
   T_Ow_Skm1_ = T_Ow_Sk;
   ts_Skm1_ = corrected_ts_;
   prev_key_ = new_key_;
