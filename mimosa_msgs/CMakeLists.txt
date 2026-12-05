@@ -44,6 +44,8 @@ add_message_files(
   LidarManagerDebug.msg
   LidarPhotometricDebug.msg
   RadarManagerDebug.msg
+  SonarManagerDebug.msg
+  PressureManagerDebug.msg
 )
 
 # Generate services in the 'srv' folder add_service_files( FILES Service1.srv

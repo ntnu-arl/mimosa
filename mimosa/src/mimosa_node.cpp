@@ -11,7 +11,9 @@
 // Exteroceptive sensor managers
 #include "mimosa/lidar/manager.hpp"
 #include "mimosa/odometry/manager.hpp"
+#include "mimosa/pressure/manager.hpp"
 #include "mimosa/radar/manager.hpp"
+#include "mimosa/sonar/manager.hpp"
 
 // ROS
 #include <ros/callback_queue.h>
@@ -46,6 +48,8 @@ int main(int argc, char ** argv)
   mimosa::lidar::Manager lidar_manager(pnh, imu_manager, graph_manager);
   mimosa::radar::Manager radar_manager(pnh, imu_manager, graph_manager);
   mimosa::odometry::Manager odometry_manager(pnh, imu_manager, graph_manager);
+  mimosa::sonar::Manager sonar_manager(pnh, imu_manager, graph_manager);
+  mimosa::pressure::Manager pressure_manager(pnh, imu_manager, graph_manager);
 
   ros::waitForShutdown();
   imu_thread.join();

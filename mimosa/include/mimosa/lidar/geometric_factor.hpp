@@ -6,6 +6,10 @@
 
 #pragma once
 
+// STL
+#include <algorithm>
+#include <array>
+
 // OpenMP
 #include <omp.h>
 
@@ -71,6 +75,18 @@ public:
 
   int getLinearizeCount() const { return linearize_count_; }
 
+  // Curvature calibration results (valid once calibrated): per direction k = 0..2 the translational eigen-directions
+  // of H_tt (body frame, ascending eigenvalue), k = 3 yaw about gravity (body frame axis)
+  bool isCurvatureCalibrated() const { return calibrated_; }
+  double getInfoCountScale() const { return info_count_scale_; }
+  void getCurvatureCalibration(V4D & ratios, V4D & claimed, V4D & measured, Eigen::Matrix<double, 3, 4> & dirs) const
+  {
+    ratios = calib_ratios_;
+    claimed = calib_claimed_;
+    measured = calib_measured_;
+    dirs = calib_dirs_;
+  }
+
 private:
   const bool is_binary_;
   IncrementalVoxelMapPCL::Ptr ivox_target_;
@@ -114,6 +130,15 @@ private:
   mutable M33 degen_eigenvectors_trans_;
 
   mutable int linearize_count_;
+
+  // Curvature calibration (computed at the first linearize, then applied at every linearize)
+  mutable bool calibrated_ = false;
+  mutable M66 calib_S_ = M66::Identity();
+  mutable V4D calib_ratios_ = V4D::Ones();
+  mutable V4D calib_claimed_ = V4D::Zero();
+  mutable V4D calib_measured_ = V4D::Zero();
+  mutable Eigen::Matrix<double, 3, 4> calib_dirs_ = Eigen::Matrix<double, 3, 4>::Zero();
+  mutable double info_count_scale_ = 1.0;  // point-count cap scale of the last linearize
 
 public:
   ICPFactor(
@@ -173,9 +198,11 @@ public:
     return 0.0;
   }
 
-  bool estimatePlane(
-    const size_t i, const std::vector<size_t> & closest_point_indices,
-    const V3D & source_origin_in_target) const
+  // Plane fit to the correspondence points, without touching the factor's cached state.
+  // Returns Valid on success (mean and normal filled), otherwise the reason for the rejection.
+  RejectStatus fitPlane(
+    const std::vector<size_t> & closest_point_indices, const V3D & source_origin_in_target,
+    V3D & mean, V3D & normal) const
   {
     // Fill in the points
     MX3D points(config_.num_corres_points, 3);
@@ -184,48 +211,147 @@ public:
         ivox_target_->underlying()->point(closest_point_indices[j]).head<3>();
     }
 
-    // Estimate the plane by solving the system of n.p/(n.j) = 1
-    MX1D ones(config_.num_corres_points, 1);
-    ones.setOnes();
+    mean = points.colwise().mean();
 
-    corres_means_target_[i] = points.colwise().mean();
-
-    const MX3D centered = points.rowwise() - corres_means_target_[i].transpose();
+    const MX3D centered = points.rowwise() - mean.transpose();
     const M3D cov = centered.transpose() * centered / (centered.rows() - 1);
 
     Eigen::SelfAdjointEigenSolver<M3D> eigensolver(cov);
     if (eigensolver.info() != Eigen::Success) {
-      statuses_[i] = RejectStatus::EigenSolverFail;
-      return false;
+      return RejectStatus::EigenSolverFail;
     }
 
     if (eigensolver.eigenvalues().x() < 1e-6) {
       // Unrealistic Plane
-      statuses_[i] = RejectStatus::MinEigenValueLow;
-      return false;
+      return RejectStatus::MinEigenValueLow;
     }
 
     // Check for accidental line
     if (eigensolver.eigenvalues().z() > 3 * eigensolver.eigenvalues().y()) {
       // This is a line
-      statuses_[i] = RejectStatus::Line;
-      return false;
+      return RejectStatus::Line;
     }
 
-    corres_normals_target_[i] = eigensolver.eigenvectors().col(0);
+    normal = eigensolver.eigenvectors().col(0);
 
     // The normal should always point towards the robot - this is for visualization
-    if (corres_normals_target_[i].dot(source_origin_in_target - corres_means_target_[i]) < 0) {
-      corres_normals_target_[i] *= -1;
+    if (normal.dot(source_origin_in_target - mean) < 0) {
+      normal *= -1;
     }
 
-    if (((centered * corres_normals_target_[i]).array().abs() > config_.plane_validity_distance)
-          .any()) {
-      statuses_[i] = RejectStatus::CorresPlaneInvalid;
+    if (((centered * normal).array().abs() > config_.plane_validity_distance).any()) {
+      return RejectStatus::CorresPlaneInvalid;
+    }
+
+    return RejectStatus::Valid;
+  }
+
+  bool estimatePlane(
+    const size_t i, const std::vector<size_t> & closest_point_indices,
+    const V3D & source_origin_in_target) const
+  {
+    const RejectStatus status = fitPlane(
+      closest_point_indices, source_origin_in_target, corres_means_target_[i],
+      corres_normals_target_[i]);
+    if (status != RejectStatus::Valid) {
+      statuses_[i] = status;
       return false;
     }
-
     return true;
+  }
+
+  // Robust (Huber) cost of the source cloud at delta_pose (source body in the target frame), whitened like the
+  // factor, with fresh correspondences for every point. Rejected points add nothing (as in the factor).
+  // Used only by the curvature calibration; does not modify the cached correspondences.
+  double robustCost(const gtsam::Pose3 & delta_pose) const
+  {
+    const V3D source_origin_in_target = delta_pose * V3D::Zero();
+    const double sigma = config_.lidar_point_noise_std_dev;
+    const double k = config_.huber_threshold;
+    double cost = 0.0;
+#if USE_OPENMP
+#pragma omp parallel for num_threads(4) reduction(+ : cost)
+#endif
+    for (size_t i = 0; i < cloud_source_.points.size(); i++) {
+      const V3D p_source = cloud_source_.points[i].getVector3fMap().cast<double>();
+      const V3D q = delta_pose * p_source;
+
+      std::vector<size_t> k_indices(config_.num_corres_points);
+      std::vector<double> sq_dists(config_.num_corres_points);
+      if (!ivox_target_->knn_search(q, config_.num_corres_points, k_indices, sq_dists)) {
+        continue;
+      }
+      if (sq_dists.back() > config_.max_corres_distance * config_.max_corres_distance) {
+        continue;
+      }
+      V3D mean, normal;
+      if (fitPlane(k_indices, source_origin_in_target, mean, normal) != RejectStatus::Valid) {
+        continue;
+      }
+
+      const double e = normal.dot(mean - q);
+      // s check, as in linearize
+      const double s = 1 - 0.9 * std::abs(e) / std::sqrt(p_source.norm());
+      if (s < 0.9) {
+        continue;
+      }
+
+      const double a = std::abs(e) / sigma;
+      if (config_.use_huber && a > k) {
+        cost += k * a - 0.5 * k * k;
+      } else {
+        cost += 0.5 * a * a;
+      }
+    }
+    return cost;
+  }
+
+  // Measures the curvature of the robust cost (re-associated) along the translational eigen-directions of H_tt
+  // and about gravity (yaw), and stores the scaling S applied to the Hessian as S H S, S b.
+  void calibrateCurvature(const gtsam::Pose3 & delta_pose, const V3D & local_z, const M66 & H) const
+  {
+    calib_S_ = M66::Identity();
+    calib_dirs_.setZero();
+
+    Eigen::SelfAdjointEigenSolver<M33> es(H.bottomRightCorner<3, 3>());
+    const M33 V = es.eigenvectors();
+
+    std::array<V6D, 4> dirs;
+    for (int k = 0; k < 3; ++k) {
+      dirs[k].setZero();
+      dirs[k].tail<3>() = V.col(k).normalized();
+      calib_dirs_.col(k) = V.col(k).normalized();
+    }
+    dirs[3].setZero();
+    dirs[3].head<3>() = local_z.normalized();
+    calib_dirs_.col(3) = local_z.normalized();
+
+    const double c0 = robustCost(delta_pose);
+    const double d_trans = config_.curvature_step_trans;
+    const double d_rot = DEG2RAD(config_.curvature_step_rot_deg);
+
+    for (int k = 0; k < 4; ++k) {
+      const double d = k < 3 ? d_trans : d_rot;
+      // The tangent of Pose3 is [rot, trans] in the body frame, the same as the factor's Jacobian
+      V6D xi_p = dirs[k] * d;
+      V6D xi_m = -dirs[k] * d;
+      const double c_p = robustCost(delta_pose * gtsam::Pose3::Expmap(xi_p));
+      const double c_m = robustCost(delta_pose * gtsam::Pose3::Expmap(xi_m));
+      const double measured = (c_p + c_m - 2.0 * c0) / (d * d);
+      const double claimed = dirs[k].transpose() * H * dirs[k];
+
+      double ratio = config_.curvature_ratio_max;
+      if (claimed > 1e-9) {
+        ratio = std::clamp(
+          measured / claimed, double(config_.curvature_ratio_min),
+          double(config_.curvature_ratio_max));
+      }
+      calib_claimed_(k) = claimed;
+      calib_measured_(k) = measured;
+      calib_ratios_(k) = ratio;
+      calib_S_ += (std::sqrt(ratio) - 1.0) * dirs[k] * dirs[k].transpose();
+    }
+    calibrated_ = true;
   }
 
   std::shared_ptr<gtsam::GaussianFactor> linearize(const gtsam::Values & c) const override
@@ -400,6 +526,28 @@ public:
       J_source_T_b += J_source_T_b_thread[i];
       J_target_T_b += J_target_T_b_thread[i];
       f += f_thread[i];
+    }
+
+    // Curvature calibration (unary only): measure once, at the first linearize (right after creation), then scale
+    // the information of each calibrated direction at every linearize. Applied before the localizabilities, the
+    // 4-DoF projection and the degeneracy projection, so all of them see the calibrated information.
+    if (config_.curvature_calibration && !is_binary_) {
+      if (!calibrated_) {
+        calibrateCurvature(delta_pose, local_z, J_source_T_J_source);
+      }
+      J_source_T_J_source = calib_S_ * J_source_T_J_source * calib_S_;
+      J_source_T_b = calib_S_ * J_source_T_b;
+    }
+
+    // Point-count cap (unary only): information (H and b, both ~ 1/sigma^2) scaled by max_points / n_valid
+    info_count_scale_ = 1.0;
+    if (config_.information_max_points > 0 && !is_binary_) {
+      const auto n_valid = std::count(statuses_.begin(), statuses_.end(), RejectStatus::Valid);
+      if (n_valid > config_.information_max_points) {
+        info_count_scale_ = double(config_.information_max_points) / double(n_valid);
+        J_source_T_J_source *= info_count_scale_;
+        J_source_T_b *= info_count_scale_;
+      }
     }
 
     // Get the final localizabilities

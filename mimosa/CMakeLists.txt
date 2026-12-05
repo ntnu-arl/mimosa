@@ -74,6 +74,8 @@ set(SRC_CPP_FOLDERS
     lidar
     radar
     odometry
+    sonar
+    pressure
 )
 set(SOURCES)
 foreach(FOLDER ${SRC_CPP_FOLDERS})
