@@ -40,6 +40,17 @@ void Manager::callback(const nav_msgs::Odometry::ConstPtr & msg)
     return;
   }
 
+  // The between factor links the state of the previous accepted message. If messages were ignored for a while (e.g. older than
+  // max_measurement_latency while the system lagged), that state may already be marginalized out of the fixed-lag window: linking
+  // it threw ValuesKeyDoesNotExist (pool46, pool52 on galene, 2026-12-08). Then restart the chain from this message (one link lost).
+  constexpr double kLinkMargin = 0.05;  // s
+  if (initialized_ && ts_Skm1_ < graph_manager_->oldestSafeLinkTs(corrected_ts_) + kLinkMargin) {
+    logger_->warn(
+      "Previous odometry state is {:.3f} s old, too old to link (smoother lag): restarting the odometry chain",
+      corrected_ts_ - ts_Skm1_);
+    initialized_ = false;
+  }
+
   gtsam::NonlinearFactorGraph new_factors;
   gtsam::Pose3 T_Ow_Sk = toGtsam(msg->pose.pose);
   if (initialized_) {
