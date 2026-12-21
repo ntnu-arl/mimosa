@@ -138,12 +138,6 @@ public:
     std::lock_guard<std::mutex> lock(graph_mutex_);
     return optimized_values_;
   }
-  // Oldest timestamp a state may have and still be in the smoother after accepting a measurement at ts: the newest state can be
-  // up to max_measurement_latency ahead of an accepted ts, and the smoother marginalizes states older than (newest - lag).
-  inline double oldestSafeLinkTs(const double ts) const
-  {
-    return ts + config_.max_measurement_latency - config_.smoother.lag;
-  }
   inline const gtsam::NonlinearFactorGraph & getFactors() const
   {
 #if SMOOTHER_IFL

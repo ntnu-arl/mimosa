@@ -127,9 +127,31 @@ void Manager::rekeyOneStepFactors(
     key_mapping[V(0)] = V(new_key);
     key_mapping[B(0)] = B(new_key);
 
-    // Rekey the one step factors to the new key
+    // Rekey the one step factors to the new key. A factor that also links an older state (e.g. the odometry between factor)
+    // cannot be added once that state is marginalized out of the lag: the smoother would throw ValuesKeyDoesNotExist (galene
+    // pool46/pool52, 2026-12-08, when ReAqROVIO arrived late). Such a factor is dropped here, under the graph lock, so the check
+    // is exact; the measurement's own state is still added.
+#if SMOOTHER_IFL
+    const auto key_timestamps = smoother_->timestamps();
+#endif
     for (const auto & f : one_step_factors) {
       auto rf = f->rekey(key_mapping);
+#if SMOOTHER_IFL
+      bool links_marginalized_state = false;
+      for (const auto k : rf->keys()) {
+        const char c = gtsam::Symbol(k).chr();
+        const bool own_state = k == X(new_key) || k == V(new_key) || k == B(new_key);
+        if ((c == 'x' || c == 'v' || c == 'b') && !own_state && !key_timestamps.count(k)) {
+          logger_->warn(
+            "One step factor links {}, which is no longer in the lag: dropping the factor", gdkf(k));
+          links_marginalized_state = true;
+          break;
+        }
+      }
+      if (links_marginalized_state) {
+        continue;
+      }
+#endif
       rekeyed_one_step_factors.push_back(rf);
     }
   }
