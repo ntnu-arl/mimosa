@@ -27,6 +27,15 @@ struct ManagerConfig
   float cov_inflation = 1.0;       // scale k on the std dev (covariance is scaled by k^2)
   float sigma_rot_min_deg = 0.01;  // floors, so a very confident filter cannot lock the graph
   float sigma_trans_min_m = 0.0001;
+  // Absolute tilt from the odometry (off by default). For an odometry whose world frame is gravity aligned (z up), e.g. a VIO:
+  // a unary Pose3AttitudeFactor makes the down direction in the body equal to the odometry's, so roll/pitch follow the odometry
+  // while yaw and position stay free. Needs a z-up map (gravity_aligned_initialization, gravity held along map z).
+  bool attitude_enabled = false;
+  // Defaults as tested on the galene pool bags (2026-12-22): 10 Hz, 0.2 deg, no Huber
+  float attitude_rate = 10.0;         // Hz (0 = every message)
+  float attitude_sigma_deg = 0.2;     // per factor, both tilt axes
+  bool attitude_use_huber = false;
+  float attitude_huber_threshold = 1.345;  // sigmas, if attitude_use_huber
 };
 
 void declare_config(ManagerConfig & config);
@@ -37,6 +46,8 @@ private:
   gtsam::Key prev_key_;
   gtsam::Pose3 T_Ow_Skm1_;
   double ts_Skm1_ = 0.0;  // corrected timestamp of the previous accepted message
+  double ts_last_attitude_ = 0.0;
+  gtsam::SharedNoiseModel attitude_noise_;
 
 public:
   Manager(

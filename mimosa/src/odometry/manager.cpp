@@ -6,6 +6,9 @@
 
 #include "mimosa/odometry/manager.hpp"
 
+// GTSAM
+#include <gtsam/navigation/AttitudeFactor.h>
+
 namespace mimosa
 {
 namespace odometry
@@ -16,6 +19,17 @@ Manager::Manager(
 : SensorManagerBase<ManagerConfig, nav_msgs::Odometry>(
     config::checkValid(config::fromRos<ManagerConfig>(pnh)), imu_manager, graph_manager, "odometry")
 {
+  if (config_.attitude_enabled) {
+    gtsam::SharedNoiseModel gaussian =
+      gtsam::noiseModel::Isotropic::Sigma(2, deg2rad(config_.attitude_sigma_deg));
+    attitude_noise_ = config_.attitude_use_huber
+                        ? gtsam::noiseModel::Robust::Create(
+                            gtsam::noiseModel::mEstimator::Huber::Create(config_.attitude_huber_threshold), gaussian)
+                        : gaussian;
+    logger_->info(
+      "Odometry attitude (tilt) factor on: {} Hz, sigma {} deg, huber {}", config_.attitude_rate,
+      config_.attitude_sigma_deg, config_.attitude_use_huber);
+  }
   subscribeIfEnabled(pnh);
 }
 
@@ -77,11 +91,26 @@ void Manager::callback(const nav_msgs::Odometry::ConstPtr & msg)
     new_factors.add(gtsam::BetweenFactor<gtsam::Pose3>(X(prev_key_), X(0), T_Bkm1_Bk, noise_model));
   }
 
+  // Absolute tilt: the odometry's down direction in the body frame (its world is z up), as a unary factor on this state
+  bool attitude_added = false;
+  if (
+    config_.attitude_enabled && initialized_ &&
+    (config_.attitude_rate <= 0 || corrected_ts_ - ts_last_attitude_ >= 1.0 / config_.attitude_rate)) {
+    const gtsam::Rot3 R_B_S = config_.base.T_B_S.rotation();
+    const gtsam::Point3 down_S = T_Ow_Sk.rotation().unrotate(gtsam::Point3(0, 0, -1));
+    new_factors.add(gtsam::Pose3AttitudeFactor(
+      X(0), gtsam::Unit3(0, 0, -1), attitude_noise_, gtsam::Unit3(R_B_S.rotate(down_S))));
+    attitude_added = true;
+  }
+
   graph::Manager::DeclarationResult dr =
     graph_manager_->declare(corrected_ts_, new_key_, config_.base.use_to_init, new_factors);
 
   if (!handleDeclarationResult(dr)) {
     return;
+  }
+  if (attitude_added) {
+    ts_last_attitude_ = corrected_ts_;
   }
 
   // A message less than ~2 IMU samples after the previous one is merged into the previous state (same key). Its factor then
@@ -119,6 +148,11 @@ void declare_config(ManagerConfig & config)
       field(config.cov_inflation, "cov_inflation", "");
       field(config.sigma_rot_min_deg, "sigma_rot_min_deg", "deg");
       field(config.sigma_trans_min_m, "sigma_trans_min_m", "m");
+      field(config.attitude_enabled, "attitude_enabled", "bool");
+      field(config.attitude_rate, "attitude_rate", "Hz");
+      field(config.attitude_sigma_deg, "attitude_sigma_deg", "deg");
+      field(config.attitude_use_huber, "attitude_use_huber", "bool");
+      field(config.attitude_huber_threshold, "attitude_huber_threshold", "sigmas");
     }
   }
 }
