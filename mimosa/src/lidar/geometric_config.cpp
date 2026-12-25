@@ -28,22 +28,6 @@ void declare_config(RegistrationConfig & config)
   field(config.project_on_degneneracy, "project_on_degneneracy", "bool");
   field(config.degen_thresh_rot, "degen_thresh_rot", "num_virtual_features");
   field(config.degen_thresh_trans, "degen_thresh_trans", "num_virtual_features");
-  field(config.curvature_calibration, "curvature_calibration", "bool");
-  field(config.curvature_step_trans, "curvature_step_trans", "m");
-  field(config.curvature_step_rot_deg, "curvature_step_rot_deg", "deg");
-  field(config.curvature_ratio_min, "curvature_ratio_min", "ratio");
-  field(config.curvature_ratio_max, "curvature_ratio_max", "ratio");
-  field(config.information_max_points, "information_max_points", "num (0 = off)");
-
-  check(config.curvature_step_trans, GT, 0.0, "curvature_step_trans");
-  check(config.curvature_step_rot_deg, GT, 0.0, "curvature_step_rot_deg");
-  check(config.curvature_ratio_min, GE, 0.0, "curvature_ratio_min");
-  check(config.curvature_ratio_min, LE, 1.0, "curvature_ratio_min");
-  check(config.curvature_ratio_max, LE, 1.0, "curvature_ratio_max");
-  check(config.information_max_points, GE, 0, "information_max_points");
-  checkCondition(
-    config.curvature_ratio_min <= config.curvature_ratio_max,
-    "curvature_ratio_min should not exceed curvature_ratio_max");
 
   check(config.source_voxel_grid_filter_leaf_size, GE, 0.01, "source_voxel_grid_filter_leaf_size");
   check(

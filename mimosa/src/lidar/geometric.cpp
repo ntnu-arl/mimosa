@@ -201,26 +201,6 @@ void Geometric::getFactors(
     pub_sm_correspondances_ma_.publish(ma);
   }
 
-  // Curvature calibration (filled with zeros when off)
-  {
-    V4D ratios = V4D::Zero(), claimed = V4D::Zero(), measured = V4D::Zero();
-    Eigen::Matrix<double, 3, 4> dirs = Eigen::Matrix<double, 3, 4>::Zero();
-    debug_msg_.curv_calibrated = factor_->isCurvatureCalibrated();
-    debug_msg_.info_count_scale = factor_->getInfoCountScale();
-    if (debug_msg_.curv_calibrated) {
-      factor_->getCurvatureCalibration(ratios, claimed, measured, dirs);
-      logger_->debug(
-        "Curvature calibration ratios (trans eig 0-2, yaw): {:.3f} {:.3f} {:.3f} {:.3f}", ratios(0),
-        ratios(1), ratios(2), ratios(3));
-    }
-    for (int k = 0; k < 4; ++k) {
-      debug_msg_.curv_ratio[k] = ratios(k);
-      debug_msg_.curv_claimed[k] = claimed(k);
-      debug_msg_.curv_measured[k] = measured(k);
-      for (int r = 0; r < 3; ++r) debug_msg_.curv_dirs[3 * k + r] = dirs(r, k);
-    }
-  }
-
   // Get the localizability
   V3D localizability_trans_comp, localizability_rot_comp, localizability_trans_final,
     localizability_rot_final;

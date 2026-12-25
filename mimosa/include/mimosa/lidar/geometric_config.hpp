@@ -30,20 +30,6 @@ struct RegistrationConfig
   bool project_on_degneneracy = true;
   float degen_thresh_rot = 10;
   float degen_thresh_trans = 15;
-  // Curvature calibration (unary factors only): when the factor is created, the robust cost is recomputed with new
-  // correspondences at +-curvature_step_trans along each translational eigen-direction of the Hessian and at
-  // +-curvature_step_rot_deg about gravity (yaw). Each direction's information is scaled by
-  // clamp(measured / claimed curvature, curvature_ratio_min, curvature_ratio_max), so directions without real information
-  // (e.g. along a wall) stop being overconfident.
-  bool curvature_calibration = false;
-  float curvature_step_trans = 0.2;
-  float curvature_step_rot_deg = 1.0;
-  float curvature_ratio_min = 0.0;
-  float curvature_ratio_max = 1.0;  // cap, so one ping cannot take the full claimed information
-  // Point-count cap (unary factors only, 0 = off): when more than information_max_points correspondences are valid,
-  // the factor's information is scaled by information_max_points / n_valid. More points from the same surfaces mostly
-  // repeat the same (correlated) errors, so a ping should not count as more certain just because it has more points.
-  int information_max_points = 0;
 };
 
 void declare_config(RegistrationConfig & config);
